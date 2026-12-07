@@ -126,7 +126,12 @@ async function getSeasonTrend(client, filters) {
             SUM(CASE WHEN TeamScore = OpponentScore THEN 1 ELSE 0 END)::int Ties,
             SUM(CASE WHEN TeamScore < OpponentScore THEN 1 ELSE 0 END)::int Losses,
             SUM(TeamScore)::int GoalsFor, SUM(OpponentScore)::int GoalsAgainst,
-            MIN(MatchDate) FirstMatch, MAX(MatchDate) LastMatch
+            MIN(MatchDate) FirstMatch, MAX(MatchDate) LastMatch,
+            -- A season with matches still to play (scheduled or postponed) is in progress
+            EXISTS (
+                SELECT 1 FROM events E JOIN matches M ON M.eventid = E.id
+                WHERE E.seasonid = Se.id AND M.matchstatusid IN (1, 5) AND M.matchdate > NOW()
+            ) InProgress
         FROM Scope S
         JOIN seasons Se ON Se.id = S.SeasonId
         GROUP BY Se.id, Se.name
