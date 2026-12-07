@@ -2,9 +2,10 @@ import { Router } from 'express';
 
 import authenticate from '../middleware/auth.js';
 import { StartPool } from '../../database/database.js';
+import { teamLevelClause } from '../services/teamLevelFilter.js';
 
 async function getOverallStats(args) {
-    async function getOverallStats_Query({ pool, CompetitionIds, EndDate, EventIds, HideFriendlies, OpponentIds, SeasonIds, StartDate, TeamIds }) {
+    async function getOverallStats_Query({ pool, CompetitionIds, EndDate, EventIds, HideFriendlies, OpponentIds, SeasonIds, StartDate, TeamIds, TeamLevel }) {
         var sql_query = '';
         var values = [];
 
@@ -65,6 +66,8 @@ async function getOverallStats(args) {
                 values.push(TeamIds);
             }
 
+            sql_query += teamLevelClause(TeamLevel);
+
         // Close Subquery
             sql_query += `
                 ) a;
@@ -77,7 +80,7 @@ async function getOverallStats(args) {
         return OverallStats;
     }
 
-    async function getPlayerStats_Query({ pool, CompetitionIds, EndDate, EventIds, HideFriendlies, OpponentIds, SeasonIds, StartDate, TeamIds }) {
+    async function getPlayerStats_Query({ pool, CompetitionIds, EndDate, EventIds, HideFriendlies, OpponentIds, SeasonIds, StartDate, TeamIds, TeamLevel }) {
         var sql_query = '';
         var values = [];
 
@@ -126,6 +129,8 @@ async function getOverallStats(args) {
                 values.push(TeamIds);
             }
 
+            sql_query += teamLevelClause(TeamLevel);
+
         // Close Subquery
             sql_query += `
                 ),
@@ -157,12 +162,12 @@ async function getOverallStats(args) {
     }
 
     try {
-        var { CompetitionIds = '', EndDate = '', EventIds = '', HideFriendlies = 0, OpponentIds = '', SeasonIds = '', StartDate = '', TeamIds = '' } = args;
+        var { CompetitionIds = '', EndDate = '', EventIds = '', HideFriendlies = 0, OpponentIds = '', SeasonIds = '', StartDate = '', TeamIds = '', TeamLevel = '' } = args;
 
         var pool = await StartPool();
 
-        var OverallStats = await getOverallStats_Query({ pool, CompetitionIds, EndDate, EventIds, HideFriendlies, OpponentIds, SeasonIds, StartDate, TeamIds });
-        var PlayerStats = await getPlayerStats_Query({ pool, CompetitionIds, EndDate, EventIds, HideFriendlies, OpponentIds, SeasonIds, StartDate, TeamIds });
+        var OverallStats = await getOverallStats_Query({ pool, CompetitionIds, EndDate, EventIds, HideFriendlies, OpponentIds, SeasonIds, StartDate, TeamIds, TeamLevel });
+        var PlayerStats = await getPlayerStats_Query({ pool, CompetitionIds, EndDate, EventIds, HideFriendlies, OpponentIds, SeasonIds, StartDate, TeamIds, TeamLevel });
 
         return ({ Response: 1, OverallStats, PlayerStats });
     } catch (err) {
@@ -185,8 +190,9 @@ export var statsController = () => {
         var SeasonIds = req.body.SeasonIds;
         var StartDate = req.body.StartDate;
         var TeamIds = req.body.TeamIds;
+        var TeamLevel = req.body.TeamLevel;
 
-        getOverallStats({ CompetitionIds, EndDate, EventIds, HideFriendlies, OpponentIds, SeasonIds, StartDate, TeamIds }).then(result => {
+        getOverallStats({ CompetitionIds, EndDate, EventIds, HideFriendlies, OpponentIds, SeasonIds, StartDate, TeamIds, TeamLevel }).then(result => {
             res.send(result);
         })
     });

@@ -2,6 +2,7 @@
 import { Router } from 'express';
 
 import authenticate from '../middleware/auth.js';
+import { teamLevelClause } from '../services/teamLevelFilter.js';
 import { commitTransaction, rollbackTransaction, StartPool, StartPT } from '../../database/database.js';
 import { deleteMatchFromCalendar, syncMatchToCalendar } from '../services/calendarService.js'
 
@@ -255,7 +256,7 @@ async function getMatchEventTypes() {
 }
 
 async function getMatches(args) {
-    async function getMatches_Query({ pool, CompetitionIds, DateRange, EndDate, EventIds, GetAll, OpponentIds, SeasonIds, StartDate, TeamIds, PageNo, PageSize }) {
+    async function getMatches_Query({ pool, CompetitionIds, DateRange, EndDate, EventIds, GetAll, OpponentIds, SeasonIds, StartDate, TeamIds, TeamLevel, PageNo, PageSize }) {
         var baseQuery = `
             SELECT
                 M.id MatchId, E.id EventId, CONCAT(C.name, ' - ', T.name, ' - ', S.name) EventName, E.color EventColor,
@@ -329,6 +330,9 @@ async function getMatches(args) {
             countValues.push(TeamIds);
         }
 
+        baseQuery += teamLevelClause(TeamLevel);
+        countQuery += teamLevelClause(TeamLevel);
+
         if (DateRange === 'Past') {
             baseQuery += ' AND (CAST(M.matchdate AS DATE) < CAST($' + (values.length + 1) + ' AS DATE) OR M.matchstatusid = 2) AND M.matchstatusid <> 5';
             countQuery += ' AND (CAST(matchdate AS DATE) < CAST($' + (countValues.length + 1) + ' AS DATE) OR M.matchstatusid = 2) AND matchstatusid <> 5';
@@ -370,11 +374,11 @@ async function getMatches(args) {
     }
 
     try {
-        var { CompetitionIds = '', DateRange = '', EndDate = '', EventIds = '', GetAll = 0, OpponentIds = '', SeasonIds = '', StartDate = '', TeamIds = '', PageNo = 1, PageSize = 10 } = args;
+        var { CompetitionIds = '', DateRange = '', EndDate = '', EventIds = '', GetAll = 0, OpponentIds = '', SeasonIds = '', StartDate = '', TeamIds = '', TeamLevel = '', PageNo = 1, PageSize = 10 } = args;
 
         var pool = await StartPool();
 
-        var { Matches, IsMoreResults, TotalRecords } = await getMatches_Query({ pool, CompetitionIds, DateRange, EndDate, EventIds, GetAll, OpponentIds, SeasonIds, StartDate, TeamIds, PageNo, PageSize });
+        var { Matches, IsMoreResults, TotalRecords } = await getMatches_Query({ pool, CompetitionIds, DateRange, EndDate, EventIds, GetAll, OpponentIds, SeasonIds, StartDate, TeamIds, TeamLevel, PageNo, PageSize });
 
         return ({ Response: 1, Matches, IsMoreResults, TotalRecords });
     } catch (err) {
@@ -822,10 +826,11 @@ export var matchesController = () => {
         var SeasonIds = req.body.SeasonIds;
         var StartDate = req.body.StartDate;
         var TeamIds = req.body.TeamIds;
+        var TeamLevel = req.body.TeamLevel;
         var PageNo = req.body.PageNo;
         var PageSize = req.body.PageSize;
 
-        getMatches({ CompetitionIds, DateRange, EndDate, EventIds, GetAll, OpponentIds, SeasonIds, StartDate, TeamIds, PageNo, PageSize }).then(result => {
+        getMatches({ CompetitionIds, DateRange, EndDate, EventIds, GetAll, OpponentIds, SeasonIds, StartDate, TeamIds, TeamLevel, PageNo, PageSize }).then(result => {
             res.send(result);
         })
     });

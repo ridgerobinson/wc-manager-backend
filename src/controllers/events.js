@@ -64,7 +64,7 @@ async function getColors() {
 async function getEvents(args) {
     async function getEvents_Query({ pool, GetAll, CompetitionId, PageNo, PageSize, SeasonId, TeamId }) {
         var baseQuery = `
-            SELECT E.id eventid, c.id CompetitionId, C.name CompetitionName, T.id TeamId, T.name TeamName, S.id SeasonId, S.name SeasonName, rosterlimit RosterLimit, CONCAT(C.name, ' - ', T.name, ' - ', S.name) EventName, E.color hexcode
+            SELECT E.id eventid, c.id CompetitionId, C.name CompetitionName, T.id TeamId, T.name TeamName, S.id SeasonId, S.name SeasonName, rosterlimit RosterLimit, CONCAT(C.name, ' - ', T.name, ' - ', S.name) EventName, E.color hexcode, E.isfirstteam IsFirstTeam
             FROM events E
             JOIN competitions C ON C.id = E.competitionid
             JOIN teams T ON T.id = E.teamid
@@ -131,17 +131,17 @@ async function getEvents(args) {
 }
 
 async function insertEditEvent(args) {
-    async function insertEditEvent_Query({ pool, Color, CompetitionId, EventId, RosterLimit, SeasonId, TeamId }) {
+    async function insertEditEvent_Query({ pool, Color, CompetitionId, EventId, IsFirstTeam, RosterLimit, SeasonId, TeamId }) {
         var data = [];
         var sql_query = '';
 
         if (+EventId) {
-            data = [ CompetitionId, TeamId, RosterLimit, SeasonId, Color, new Date(), EventId ];
-            sql_query = 'UPDATE events SET competitionid = $1, teamid = $2, rosterlimit = $3, seasonid = $4, color = $5, updated_at = $6 WHERE id = $7 RETURNING *';
+            data = [ CompetitionId, TeamId, RosterLimit, SeasonId, Color, IsFirstTeam, new Date(), EventId ];
+            sql_query = 'UPDATE events SET competitionid = $1, teamid = $2, rosterlimit = $3, seasonid = $4, color = $5, isfirstteam = $6, updated_at = $7 WHERE id = $8 RETURNING *';
         }
         else {
-            data = [ CompetitionId, TeamId, RosterLimit, SeasonId, Color ];
-            sql_query = 'INSERT INTO events (competitionid, teamid, rosterlimit, seasonid, color) VALUES ($1, $2, $3, $4, $5) RETURNING *';
+            data = [ CompetitionId, TeamId, RosterLimit, SeasonId, Color, IsFirstTeam ];
+            sql_query = 'INSERT INTO events (competitionid, teamid, rosterlimit, seasonid, color, isfirstteam) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *';
         }
 
         var result = await pool.query(sql_query, data);
@@ -154,11 +154,11 @@ async function insertEditEvent(args) {
     }
 
     try {
-        var { Color, CompetitionId, EventId, RosterLimit, SeasonId, TeamId } = args;
+        var { Color, CompetitionId, EventId, IsFirstTeam, RosterLimit, SeasonId, TeamId } = args;
 
         var pool = await StartPT();
 
-        var Event = await insertEditEvent_Query({ pool, Color, CompetitionId, EventId, RosterLimit, SeasonId, TeamId });
+        var Event = await insertEditEvent_Query({ pool, Color, CompetitionId, EventId, IsFirstTeam, RosterLimit, SeasonId, TeamId });
 
         await commitTransaction(pool);
 
@@ -206,11 +206,12 @@ export var eventsController = () => {
         var Color = req.body.Color;
         var CompetitionId = req.body.CompetitionId;
         var EventId = req.body.EventId;
+        var IsFirstTeam = !!req.body.IsFirstTeam;
         var RosterLimit = req.body.RosterLimit;
         var SeasonId = req.body.SeasonId;
         var TeamId = req.body.TeamId;
 
-        insertEditEvent({ Color, CompetitionId, EventId, RosterLimit, SeasonId, TeamId }).then(result => {
+        insertEditEvent({ Color, CompetitionId, EventId, IsFirstTeam, RosterLimit, SeasonId, TeamId }).then(result => {
             res.send(result);
         })
     });
