@@ -10,26 +10,32 @@ const poolConfig = new Pool({
     port: process.env.POSTGRES_PORT
 });
 
-export async function commitTransaction(pool) {
-    return await pool.query('COMMIT');
-}
-
-export async function rollbackTransaction(pool) {
-    return await pool.query('ROLLBACK');
-}
-
+// Plain pooled connection; the caller must release it. Prefer withClient / withTransaction.
 export async function StartPool() {
     return await poolConfig.connect();
 }
 
-export async function StartPT() {
-    var pool = await poolConfig.connect();
-    
-    await pool.query('BEGIN');
-
-    return pool;
+// Runs fn with a pooled connection and always releases it
+export async function withClient(fn) {
+    const client = await poolConfig.connect();
+    try {
+        return await fn(client);
+    } finally {
+        client.release();
+    }
 }
 
-export async function StartTransaction(pool) {
-    return await pool.query('BEGIN');
+// Runs fn inside BEGIN/COMMIT, rolling back if it throws
+export async function withTransaction(fn) {
+    return withClient(async client => {
+        await client.query('BEGIN');
+        try {
+            const result = await fn(client);
+            await client.query('COMMIT');
+            return result;
+        } catch (error) {
+            await client.query('ROLLBACK');
+            throw error;
+        }
+    });
 }

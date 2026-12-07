@@ -1,72 +1,72 @@
 import { Router } from 'express';
 
 import authenticate from '../middleware/auth.js';
-import { commitTransaction, rollbackTransaction, StartPool, StartPT } from '../../database/database.js';
+import { withClient, withTransaction } from '../../database/database.js';
+import { handle } from '../services/http.js';
+import { paginate, requireRows, upsert } from './shared.js';
 
-async function deletePlayer(args) {
-    async function deletePlayer_Query({ pool, PlayerId }) {
-        var data = [ PlayerId ];
-        var sql_query = 'DELETE FROM players WHERE id = $1';
+const POSITIONS = [ 'GK', 'CB', 'FB', 'CM', 'FWD' ];
 
-        var result = await pool.query(sql_query, data);
-    
-        if (result.rowCount === 0) {
-            throw new Error('Error deleting player');
-        }
-    
-        return;
+// Columns the players list can be sorted by, and the SQL for each. Name breaks ties so pages stay stable.
+const PLAYER_SORTS = {
+    playername: 'P.name',
+    playerposition: 'P.position',
+    apps: 'COALESCE(S.Apps, 0) {dir}, COALESCE(S.Available, 0)',
+    available: 'COALESCE(S.Available, 0)',
+    lastmatch: 'S.LastMatch'
+};
+
+// Position: '' for everyone, 'None' for players without one, or one of POSITIONS.
+// Apps and Available count completed matches (forfeits excluded), the same way as the stats pages.
+async function getPlayers(client, { GetAll = 0, SearchName = '', Position = '', SortField = 'playername', SortDirection = 'asc', PageNo = 1, PageSize = 10 }) {
+    const where = [];
+    const values = [];
+
+    if (SearchName !== '') {
+        values.push(`%${SearchName}%`);
+        where.push(`LOWER(P.name) LIKE LOWER($${values.length})`);
     }
 
-    try {
-        var { PlayerId } = args;
-
-        var pool = await StartPT();
-
-        await deletePlayer_Query({ pool, PlayerId });
-
-        await commitTransaction(pool);
-
-        return ({ Response: 1 });
-    } catch (err) {
-        console.error(err);
-        await rollbackTransaction(pool);
-        return ({ Response: 0, Error: err.message });
-    } finally {
-        if (pool) pool.release();
+    if (Position === 'None') where.push('P.position IS NULL');
+    else if (POSITIONS.includes(Position)) {
+        values.push(Position);
+        where.push(`P.position = $${values.length}`);
     }
+
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const sortSql = PLAYER_SORTS[SortField] || PLAYER_SORTS.playername;
+    const direction = String(SortDirection).toLowerCase() === 'desc' ? 'DESC' : 'ASC';
+
+    const baseQuery = `
+        WITH S AS (
+            SELECT MR.playerid,
+                COUNT(*) FILTER (WHERE COALESCE(M.track_starts, 0) = 0 OR MR.start = 1 OR MR.sub = 1)::int Apps,
+                COUNT(*)::int Available,
+                MAX(M.matchdate) LastMatch
+            FROM match_roster MR
+            JOIN matches M ON M.id = MR.matchid
+            WHERE COALESCE(M.matchresult, '') <> '' AND M.matchstatusid <> 4
+            GROUP BY MR.playerid
+        )
+        SELECT P.id PlayerId, P.name PlayerName, P.email PlayerEmail, P.phone PlayerPhone, P.position PlayerPosition,
+            COALESCE(S.Apps, 0) Apps, COALESCE(S.Available, 0) Available, S.LastMatch
+        FROM players P
+        LEFT JOIN S ON S.playerid = P.id
+        ${whereSql}
+        ORDER BY ${sortSql.replace('{dir}', direction)} ${direction} NULLS LAST, P.name ASC, P.id ASC`;
+    const countQuery = `SELECT COUNT(*) FROM players P ${whereSql}`;
+
+    const { rows: Players, IsMoreResults, TotalRecords } = await paginate(client, { baseQuery, countQuery, values: [ ...values ], countValues: [ ...values ], GetAll, PageNo, PageSize });
+
+    return { Players, IsMoreResults, TotalRecords };
 }
 
-async function getPlayers(args) {
-    try {
-        var { GetAll = 0, SearchName = '', PageNo = 1, PageSize = 10 } = args;
+async function getPlayerDetail(client, { PlayerId = 0 }) {
+    const values = [ PlayerId ];
 
-        var pool = await StartPool();
+    const PlayerDetails = (await client.query(`SELECT id PlayerId, name PlayerName, email PlayerEmail, phone PlayerPhone, position Position FROM players WHERE id = $1`, values)).rows[0];
 
-        var { Players, IsMoreResults, TotalRecords } = await getPlayers_Query({ pool, GetAll, SearchName, PageNo, PageSize });
-
-        return ({ Response: 1, Players, IsMoreResults, TotalRecords });
-    } catch (err) {
-        console.error(err);
-        return ({ Response: 0, Error: err.message });
-    } finally {
-        if (pool) pool.release();
-    }
-}
-
-async function getPlayerDetail(args) {
-    async function getPlayerDetail_Query({ pool, PlayerId }) {
-        var baseQuery = `SELECT id PlayerId, name PlayerName, email PlayerEmail, phone PlayerPhone, position Position FROM players WHERE id = $1`;
-        let values = [ PlayerId ];
-
-        const dataResult = await pool.query(baseQuery, values);
-
-        var PlayerDetails = dataResult.rows[0];
-
-        return PlayerDetails;
-    }
-
-    async function getPlayerMatchStats_Query({ pool, PlayerId }) {
-        var baseQuery = `
+    const MatchStats = (await client.query(`
             ;WITH PlayerMatchStats AS (
                 SELECT ME.matchid, SUM(CASE WHEN MED.matcheventtypeid = 3 THEN 1 ELSE 0 END) Goals, SUM(CASE WHEN MED.matcheventtypeid = 5 THEN 1 ELSE 0 END) Assists
                 FROM match_events ME
@@ -82,11 +82,11 @@ async function getPlayerDetail(args) {
                 L.id LocationId, L.name LocationName,
                 MT.id MatchTypeId, CASE WHEN MT.knockoutroundid = 0 THEN Lvl.name ELSE CONCAT(Lvl.name, ' - ', KR.name) END MatchTypeName,
                 MS.id MatchStatusId, MS.name MatchStatusName,
-                TeamScore, OpponentScore, CONCAT(M.teamscore, ' - ', M.opponentscore) Score, M.matchresult MatchResult,
+                TeamScore, OpponentScore, CONCAT(M.teamscore, ' - ', M.opponentscore, CASE WHEN M.pk_teamscore IS NOT NULL THEN CONCAT(' (', M.pk_teamscore, '-', M.pk_opponentscore, ' pens)') ELSE '' END) Score, M.pk_teamscore PkTeamScore, M.pk_opponentscore PkOpponentScore, CASE WHEN M.pk_teamscore > M.pk_opponentscore THEN 'WIN' WHEN M.pk_teamscore < M.pk_opponentscore THEN 'LOSS' ELSE NULL END ShootoutResult, M.matchresult MatchResult,
                 CASE WHEN M.matchstatusid = 4 THEN TRUE ELSE EXISTS (SELECT 1 FROM match_roster MR WHERE MR.matchid = M.id) END AS HasRoster,
                 CASE WHEN (COALESCE(M.matchresult, '') <> '') THEN CASE WHEN (M.teamscore <> 0 AND M.matchstatusid = 2) THEN EXISTS (SELECT 1 FROM match_events ME WHERE ME.matchid = M.id) ELSE TRUE END ELSE FALSE END AS HasStats,
                 COALESCE(PMS.Goals, 0) Goals, COALESCE(PMS.Assists, 0) Assists,
-                CASE WHEN M.track_starts = 1 THEN CASE WHEN MR.start = 1 THEN 1 ELSE 0 END ELSE NULL END Starter, CASE WHEN M.track_starts = 1 THEN CASE WHEN MR.start = 0 THEN 1 ELSE 0 END ELSE NULL END Sub, MR.captain Captain, MR.mom MOM
+                CASE WHEN M.track_starts = 1 THEN CASE WHEN MR.start = 1 THEN 1 ELSE 0 END ELSE NULL END Starter, CASE WHEN M.track_starts = 1 THEN CASE WHEN MR.sub = 1 THEN 1 ELSE 0 END ELSE NULL END Sub, MR.captain Captain, MR.mom MOM
             FROM matches M
             JOIN events E ON E.id = M.eventid
             JOIN competitions C ON C.id = E.competitionid
@@ -100,36 +100,26 @@ async function getPlayerDetail(args) {
             JOIN match_status MS ON MS.id = M.matchstatusid
             JOIN match_roster MR ON MR.matchid = M.id
             LEFT JOIN PlayerMatchStats PMS ON PMS.matchid = M.id
-            WHERE MR.playerid = $1
+            WHERE MR.playerid = $1 AND M.matchstatusid <> 4 -- forfeits aren't matches anyone played
             ORDER BY M.matchdate ASC;
-        `;
-        let values = [ PlayerId ];
+        `, values)).rows;
 
-        const dataResult = await pool.query(baseQuery, values);
-
-        var MatchStats = dataResult.rows;
-
-        return MatchStats;
-    }
-
-    async function getPlayerOverallStats_Query({ pool, PlayerId }) {
-        var sql_query = '';
-        var values = [];
-
-        sql_query = `
+    const overallResult = await client.query(`
             ;WITH Matches AS (
-                SELECT M.id MatchId
+                SELECT M.id MatchId, M.track_starts TrackStarts
                 FROM matches M
                 JOIN events E ON E.id = M.eventid
                 JOIN match_types MT ON MT.id = M.matchtypeid
-                WHERE TRUE
-        `;
-
-        // Close Subquery
-            sql_query += `
+                WHERE TRUE AND COALESCE(M.matchresult, '') <> '' AND M.matchstatusid <> 4
+        ` + `
                 ),
                 MOMCaptains AS (
-                    SELECT MR.playerid PlayerId, COUNT(1) GamesPlayed, SUM(CASE WHEN MR.mom = 1 THEN 1 ELSE 0 END) MOMs, SUM(CASE WHEN MR.captain = 1 THEN 1 ELSE 0 END) Captains
+                    SELECT MR.playerid PlayerId,
+                        -- Apps: started or came on. Matches that didn't track starts count every rostered player as an appearance.
+                        SUM(CASE WHEN M.TrackStarts = 0 OR MR.start = 1 OR MR.sub = 1 THEN 1 ELSE 0 END) GamesPlayed,
+                        -- Available: named in the squad, used or not
+                        COUNT(1) Available,
+                        SUM(CASE WHEN MR.mom = 1 THEN 1 ELSE 0 END) MOMs, SUM(CASE WHEN MR.captain = 1 THEN 1 ELSE 0 END) Captains
                     FROM match_roster MR
                     JOIN Matches M ON M.MatchId = MR.matchid
                     GROUP BY MR.playerid
@@ -141,28 +131,16 @@ async function getPlayerDetail(args) {
                     JOIN Matches M ON M.MatchId = ME.matchid
                     GROUP BY MED.playerid
                 )
-                SELECT P.id PlayerId, P.name PlayerName, MC.GamesPlayed, MC.MOMs, MC.Captains, COALESCE(PS.Goals, 0) Goals, COALESCE(PS.Assists, 0) Assists, COALESCE(PS.Goals + PS.Assists, 0) GoalContributions, ROUND((COALESCE(PS.Goals + PS.Assists, 0)::DECIMAL / MC.GamesPlayed::DECIMAL), 2) GoalContributionsPG
+                SELECT P.id PlayerId, P.name PlayerName, MC.GamesPlayed, MC.Available, MC.MOMs, MC.Captains, COALESCE(PS.Goals, 0) Goals, COALESCE(PS.Assists, 0) Assists, COALESCE(PS.Goals + PS.Assists, 0) GoalContributions, ROUND((COALESCE(PS.Goals + PS.Assists, 0)::DECIMAL / NULLIF(MC.GamesPlayed, 0)::DECIMAL), 2) GoalContributionsPG
                 FROM players P
                 JOIN MOMCaptains MC ON MC.PlayerId = P.id
                 LEFT JOIN PlayerStats PS ON PS.PlayerId = P.id
                 WHERE P.id = $1
                 ORDER BY P.name ASC;
-            `;
-        
-        values.push(PlayerId);
+            `, values);
+    const OverallStats = overallResult.rows.map(({ id, gamesplayed, available, moms, captains, goals, assists, goalcontributions, goalcontributionspg, ...rest }) => ({ ...rest, gamesplayed: +gamesplayed, available: +available, moms: +moms, captains: +captains, goals: +goals, assists: +assists, goalcontributions: +goalcontributions, goalcontributionspg: goalcontributionspg === null ? 0 : +goalcontributionspg }));
 
-        var result = await pool.query(sql_query, values);
-
-        var PlayerStats = result.rows.map(({ id, gamesplayed, moms, captains, goals, assists, goalcontributions, goalcontributionspergame, ...rest }) => ({ ...rest, gamesplayed: +gamesplayed, moms: +moms, captains: +captains, goals: +goals, assists: +assists, goalcontributions: +goalcontributions, goalcontributionspergame: +goalcontributionspergame }))
-
-        return PlayerStats;
-    }
-
-    async function getPlayerTeamStats_Query({ pool, PlayerId }) {
-        var sql_query = '';
-        var values = [ PlayerId ];
-
-        sql_query = `
+    const TeamStats = (await client.query(`
             SELECT
                 ROW_NUMBER() OVER (ORDER BY GamesPlayed DESC) AS Id,
                 GamesPlayed, Wins, Ties, Losses, GoalsFor, GoalsAgainst, GoalDifference,
@@ -181,162 +159,49 @@ async function getPlayerDetail(args) {
                 JOIN events E ON E.id = M.eventid
                 JOIN match_types MT ON MT.id = M.matchtypeid
                 JOIN match_roster MR ON MR.matchid = M.id AND MR.playerid = $1
-                WHERE TRUE AND COALESCE(M.matchresult, '') <> '' AND MT.levelid <> 7
-        `;
-
-        // Close Subquery
-            sql_query += `
+                WHERE TRUE AND COALESCE(M.matchresult, '') <> '' AND MT.levelid <> 7 AND M.matchstatusid <> 4
+        ` + `
                 ) a;
-            `;
+            `, values)).rows;
 
-        var result = await pool.query(sql_query, values);
-
-        var OverallStats = result.rows;
-
-        return OverallStats;
-    }
-
-    try {
-        var { PlayerId = 0 } = args;
-
-        var pool = await StartPool();
-
-        var PlayerDetails = await getPlayerDetail_Query({ pool, PlayerId });
-        var MatchStats = await getPlayerMatchStats_Query({ pool, PlayerId });
-        var OverallStats = await getPlayerOverallStats_Query({ pool, PlayerId });
-        var TeamStats = await getPlayerTeamStats_Query({ pool, PlayerId });
-
-        return ({ Response: 1, MatchStats, OverallStats, PlayerDetails, TeamStats });
-    } catch (err) {
-        console.error(err);
-        return ({ Response: 0, Error: err.message });
-    } finally {
-        if (pool) pool.release();
-    }
+    return { MatchStats, OverallStats, PlayerDetails, TeamStats };
 }
 
-async function getPlayers_Query({ pool, GetAll, SearchName, PageNo, PageSize }) {
-    var baseQuery = `SELECT id PlayerId, name PlayerName, email PlayerEmail, phone PlayerPhone FROM players WHERE TRUE`;
-    let countQuery = 'SELECT COUNT(*) FROM players WHERE TRUE';
-    let values = [];
-    let countValues = [];
-
-    if (SearchName !== '') {
-        baseQuery += ' AND LOWER(name) LIKE LOWER($' + (values.length + 1) + ')';
-        countQuery += ' AND LOWER(name) LIKE LOWER($' + (countValues.length + 1) + ')';
-        values.push(`%${SearchName}%`);
-        countValues.push(`%${SearchName}%`);
+async function insertEditPlayer(client, { PlayerEmail, PlayerId, PlayerName, PlayerPhone, PlayerPosition, SkipCheck = 0 }) {
+    // Duplicate-name check: warn when another player already has exactly this name (ignoring case and
+    // surrounding spaces). The caller confirms and resends with SkipCheck to save anyway. An edit never
+    // matches the player being edited.
+    if (!SkipCheck) {
+        const { rows } = await client.query(
+            'SELECT 1 FROM players WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) AND id <> $2 LIMIT 1',
+            [ String(PlayerName ?? ''), +PlayerId || 0 ]
+        );
+        if (rows.length) return { MatchingPlayer: 1 };
     }
 
-    baseQuery += ' ORDER BY name ASC';
+    PlayerPosition = PlayerPosition || null;
 
-    if (!GetAll) {
-        const offset = (PageNo - 1) * PageSize;
-        baseQuery += ' LIMIT $' + (values.length + 1) + ' OFFSET $' + (values.length + 2);
-        values.push(PageSize, offset);
-    }
+    const Player = await upsert(client, {
+        id: PlayerId,
+        update: [ 'UPDATE players SET email = $1, name = $2, phone = $3, updated_at = $4, position = $5 WHERE id = $6 RETURNING *', [ PlayerEmail, PlayerName, PlayerPhone, new Date(), PlayerPosition, PlayerId ] ],
+        insert: [ 'INSERT INTO players (email, name, phone, position) VALUES ($1, $2, $3, $4) RETURNING *', [ PlayerEmail, PlayerName, PlayerPhone, PlayerPosition ] ]
+    }, 'Error inserting / editing player');
 
-    const dataResult = await pool.query(baseQuery, values);
-    const countResult = await pool.query(countQuery, countValues);
-
-    var Players = dataResult.rows;
-
-    var TotalRecords = +countResult.rows[0].count;
-    var IsMoreResults = (PageSize * PageNo) < TotalRecords ? 1 : 0;
-
-    return { Players, IsMoreResults, TotalRecords };
-}
-
-async function insertEditPlayer(args) {
-    async function insertEditPlayer_Query({ pool, PlayerEmail, PlayerId, PlayerName, PlayerPhone }) {
-        var data = [];
-        var sql_query = '';
-
-        if (+PlayerId) {
-            data = [ PlayerEmail, PlayerName, PlayerPhone, new Date(), PlayerId ];
-            sql_query = 'UPDATE players SET email = $1, name = $2, phone = $3, updated_at = $4 WHERE id = $5 RETURNING *';
-        }
-        else {
-            data = [ PlayerEmail, PlayerName, PlayerPhone ];
-            sql_query = 'INSERT INTO players (email, name, phone) VALUES ($1, $2, $3) RETURNING *';
-        }
-
-        var result = await pool.query(sql_query, data);
-    
-        if (result.rowCount === 0) {
-            throw new Error('Error inserting / editing player');
-        }
-    
-        return result.rows[0];
-    }
-
-    try {
-        var { PlayerEmail, PlayerId, PlayerName, PlayerPhone, SkipCheck = 0 } = args;
-
-        var pool = await StartPT();
-
-        var MatchingPlayer = 0;
-
-        if (!SkipCheck) {
-            var { TotalRecords } = await getPlayers_Query({ pool, GetAll: 1, SearchName: PlayerName });
-            if (+TotalRecords > 0) return ({ Response: 1, MatchingPlayer: 1 });
-        }
-
-        var Player = await insertEditPlayer_Query({ pool, PlayerEmail, PlayerId, PlayerName, PlayerPhone });
-
-        await commitTransaction(pool);
-
-        return ({ Response: 1, MatchingPlayer, Player });
-    } catch (err) {
-        console.error(err);
-        await rollbackTransaction(pool);
-        return ({ Response: 0, Error: err.message });
-    } finally {
-        if (pool) pool.release();
-    }
+    return { MatchingPlayer: 0, Player };
 }
 
 export var playersController = () => {
     let api = Router();
 
-    api.post('/deletePlayer', authenticate, (req, res) => {
-        var PlayerId = req.body.PlayerId;
+    api.post('/deletePlayer', authenticate, handle(req => withTransaction(async client => {
+        await requireRows(client, 'DELETE FROM players WHERE id = $1', [ req.body.PlayerId ], 'Error deleting player');
+    })));
 
-        deletePlayer({ PlayerId }).then(result => {
-            res.send(result);
-        })
-    });
+    api.post('/insertEditPlayer', authenticate, handle(req => withTransaction(client => insertEditPlayer(client, req.body))));
 
-    api.post('/insertEditPlayer', authenticate, (req, res) => {
-        var PlayerEmail = req.body.PlayerEmail;
-        var PlayerId = req.body.PlayerId;
-        var PlayerName = req.body.PlayerName;
-        var PlayerPhone = req.body.PlayerPhone;
-        var SkipCheck = req.body.SkipCheck;
+    api.post('/player', authenticate, handle(req => withClient(client => getPlayerDetail(client, req.body))));
 
-        insertEditPlayer({ PlayerEmail, PlayerId, PlayerName, PlayerPhone, SkipCheck }).then(result => {
-            res.send(result);
-        })
-    });
-
-    api.post('/player', authenticate, (req, res) => {
-        var PlayerId = req.body.PlayerId;
-
-        getPlayerDetail({ PlayerId }).then(result => {
-            res.send(result);
-        })
-    });
-
-    api.post('/players', authenticate, (req, res) => {
-        var GetAll = req.body.GetAll;
-        var SearchName = req.body.SearchName;
-        var PageNo = req.body.PageNo;
-        var PageSize = req.body.PageSize;
-
-        getPlayers({ GetAll, SearchName, PageNo, PageSize }).then(result => {
-            res.send(result);
-        })
-    });
+    api.post('/players', authenticate, handle(req => withClient(client => getPlayers(client, req.body))));
 
     return api;
 }

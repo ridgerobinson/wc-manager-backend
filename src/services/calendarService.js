@@ -2,6 +2,9 @@ import { google } from 'googleapis';
 import dotenv from 'dotenv';
 dotenv.config();
 
+import { StartPool } from '../../database/database.js';
+import { withRetry } from './retry.js';
+
 const auth = new google.auth.GoogleAuth({
     keyFile: process.env.GOOGLE_KEY_PATH, 
     scopes: ['https://www.googleapis.com/auth/calendar.events'],
@@ -58,4 +61,62 @@ export const syncMatchToCalendar = async ({ eventId, gamenotes = '', matchDate, 
         console.error('Error syncing with Google Calendar:', error);
         throw error;
     }
+}
+
+const statusOf = error => error?.code || error?.response?.status;
+const isGone = error => [ 404, 410 ].includes(+statusOf(error));
+// Retry network problems, rate limits and Google outages; not bad requests or auth errors
+const isTransient = error => { const status = +statusOf(error); return !status || status === 429 || status >= 500; };
+
+async function saveCalendarId({ MatchId, eventId }) {
+    const pool = await StartPool();
+    try {
+        await pool.query('UPDATE matches SET google_calendar_event_id = $1 WHERE id = $2', [ eventId, MatchId ]);
+    } finally {
+        pool.release();
+    }
+}
+
+// Called after the match is committed, so a Google outage never blocks saving a match.
+// Runs in the background with retries; failures are logged, not thrown.
+export function syncMatchToCalendarInBackground({ MatchId, ...details }) {
+    const run = async () => {
+        let eventId = details.eventId;
+
+        const data = await withRetry(async () => {
+            try {
+                return await syncMatchToCalendar({ ...details, eventId });
+            } catch (error) {
+                // The event was removed from Google Calendar by hand: create a fresh one
+                if (eventId && isGone(error)) {
+                    eventId = null;
+                    return await syncMatchToCalendar({ ...details, eventId });
+                }
+                throw error;
+            }
+        }, {
+            shouldRetry: isTransient,
+            onRetry: (error, attempt) => console.warn(`Calendar sync for match ${MatchId} failed (attempt ${attempt}), retrying:`, error.message)
+        });
+
+        if (data?.id && data.id !== details.eventId) await saveCalendarId({ MatchId, eventId: data.id });
+    };
+
+    return run().catch(error => console.error(`Calendar sync for match ${MatchId} gave up:`, error.message));
+}
+
+export function deleteMatchFromCalendarInBackground({ MatchId, eventId }) {
+    if (!eventId) return Promise.resolve();
+
+    return withRetry(async () => {
+        try {
+            await deleteMatchFromCalendar({ eventId });
+        } catch (error) {
+            if (isGone(error)) return; // already gone
+            throw error;
+        }
+    }, {
+        shouldRetry: isTransient,
+        onRetry: (error, attempt) => console.warn(`Calendar delete for match ${MatchId} failed (attempt ${attempt}), retrying:`, error.message)
+    }).catch(error => console.error(`Calendar delete for match ${MatchId} gave up:`, error.message));
 }
