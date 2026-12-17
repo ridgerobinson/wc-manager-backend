@@ -73,7 +73,14 @@ export async function getMatchDetail(client, { MatchId = 0 }) {
         MatchStats[MatchStats_Index_Index].Events.push({ MatchEventTypeId: matcheventtypeid, PlayerId: playerid, PlayerName: playername, GoalTypeId: goaltypeid, GoalTypeName: goaltypename });
     }
 
-    return { MatchDetails, MatchRoster, MatchStats };
+    const MatchVideos = (await client.query(`
+            SELECT id MatchVideoId, url Url, COALESCE(label, '') Label
+            FROM match_videos
+            WHERE matchid = $1
+            ORDER BY id ASC
+        `, values)).rows.map(({ matchvideoid: MatchVideoId, url: Url, label: Label }) => ({ MatchVideoId, Url, Label }));
+
+    return { MatchDetails, MatchRoster, MatchStats, MatchVideos };
 }
 
 export async function getMatches(client, { CompetitionIds = '', DateRange = '', EndDate = '', EventIds = '', GetAll = 0, OpponentIds = '', SeasonIds = '', StartDate = '', TeamIds = '', TeamLevel = '', PageNo = 1, PageSize = 10 }) {

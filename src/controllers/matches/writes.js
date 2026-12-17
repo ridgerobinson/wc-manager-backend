@@ -24,6 +24,36 @@ export async function deleteMatchEvent(client, { MatchEventId }) {
 
 const isBlank = value => value === '' || value === null || value === undefined;
 
+// Any http(s) link is accepted (Veo, Hudl, YouTube, ...); a missing scheme is taken as https
+export function normalizeVideoUrl(value) {
+    let text = String(value ?? '').trim();
+    if (!text) throw new UserError('Enter the video link');
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(text)) text = `https://${text}`;
+
+    let url;
+    try { url = new URL(text); } catch { throw new UserError('That doesn\'t look like a valid link'); }
+    if (![ 'http:', 'https:' ].includes(url.protocol) || !url.hostname.includes('.')) throw new UserError('That doesn\'t look like a valid link');
+
+    return url.toString();
+}
+
+export async function insertEditMatchVideo(client, { MatchId, MatchVideoId, Url, Label }) {
+    const CleanUrl = normalizeVideoUrl(Url);
+    const CleanLabel = String(Label ?? '').trim() || null;
+
+    const MatchVideo = await upsert(client, {
+        id: MatchVideoId,
+        update: [ 'UPDATE match_videos SET url = $1, label = $2, updated_at = $3 WHERE id = $4 RETURNING *', [ CleanUrl, CleanLabel, new Date(), MatchVideoId ] ],
+        insert: [ 'INSERT INTO match_videos (matchid, url, label) VALUES ($1, $2, $3) RETURNING *', [ MatchId, CleanUrl, CleanLabel ] ]
+    }, 'Error saving video link');
+
+    return { MatchVideo };
+}
+
+export async function deleteMatchVideo(client, { MatchVideoId }) {
+    await requireRows(client, 'DELETE FROM match_videos WHERE id = $1', [ MatchVideoId ], 'Error deleting video link');
+}
+
 // A shootout is stored apart from the score: the score stays the tie after extra time, the result stays TIE,
 // and the shootout goals never count as goals. Returns [ ours, theirs ] or [ null, null ] when there was none.
 export function shootoutScores({ TeamScore, OpponentScore, PkTeamScore, PkOpponentScore }) {

@@ -128,7 +128,7 @@ describe('passwordVersion', () => {
     });
 });
 
-import { shootoutScores } from '../src/controllers/matches/writes.js';
+import { normalizeVideoUrl, shootoutScores } from '../src/controllers/matches/writes.js';
 
 describe('shootoutScores', () => {
     it('is empty when no shootout was entered', () => {
@@ -143,5 +143,23 @@ describe('shootoutScores', () => {
         assert.throws(() => shootoutScores({ TeamScore: 3, OpponentScore: 2, PkTeamScore: 4, PkOpponentScore: 3 }), /tied score/);
         assert.throws(() => shootoutScores({ TeamScore: 1, OpponentScore: 1, PkTeamScore: 3, PkOpponentScore: 3 }), /can't end level/);
         assert.throws(() => shootoutScores({ TeamScore: 1, OpponentScore: 1, PkTeamScore: 3, PkOpponentScore: '' }), /both/);
+    });
+});
+
+describe('normalizeVideoUrl', () => {
+    it('keeps links from any video site', () => {
+        assert.equal(normalizeVideoUrl('https://app.veo.co/matches/20261214-wc-vs-fc/'), 'https://app.veo.co/matches/20261214-wc-vs-fc/');
+        assert.equal(normalizeVideoUrl(' https://www.hudl.com/video/3/123/abc '), 'https://www.hudl.com/video/3/123/abc');
+        assert.equal(normalizeVideoUrl('https://youtu.be/dQw4w9WgXcQ?t=42'), 'https://youtu.be/dQw4w9WgXcQ?t=42');
+    });
+
+    it('adds https when the scheme is missing', () => {
+        assert.equal(normalizeVideoUrl('youtube.com/watch?v=abc'), 'https://youtube.com/watch?v=abc');
+    });
+
+    it('rejects blanks and non-web links', () => {
+        assert.throws(() => normalizeVideoUrl('  '), /Enter the video link/);
+        assert.throws(() => normalizeVideoUrl('javascript:alert(1)'), /valid link/);
+        assert.throws(() => normalizeVideoUrl('not a link'), /valid link/);
     });
 });
