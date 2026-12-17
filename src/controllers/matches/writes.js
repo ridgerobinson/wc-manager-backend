@@ -47,7 +47,19 @@ export async function insertEditMatchVideo(client, { MatchId, MatchVideoId, Url,
         insert: [ 'INSERT INTO match_videos (matchid, url, label) VALUES ($1, $2, $3) RETURNING *', [ MatchId, CleanUrl, CleanLabel ] ]
     }, 'Error saving video link');
 
+    // A match with a video plainly had one recorded
+    await client.query('UPDATE matches SET novideo = FALSE WHERE id = $1 AND novideo', [ MatchVideo.matchid ]);
+
     return { MatchVideo };
+}
+
+// Marks one or many matches as having no video recorded (or clears it), so Data health stops listing them
+export async function setMatchesNoVideo(client, { MatchIds, NoVideo }) {
+    const ids = [ ...new Set([].concat(MatchIds ?? []).map(Number)) ];
+    if (!ids.length || !ids.every(id => Number.isInteger(id) && id > 0)) throw new UserError('Choose at least one match');
+
+    const result = await client.query('UPDATE matches SET novideo = $1, updated_at = $2 WHERE id = ANY($3::int[])', [ !!NoVideo, new Date(), ids ]);
+    return { Updated: result.rowCount };
 }
 
 export async function deleteMatchVideo(client, { MatchVideoId }) {

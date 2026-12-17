@@ -230,6 +230,13 @@ async function getDataHealth(client) {
                 AND EXISTS (SELECT 1 FROM match_roster MR WHERE MR.matchid = M.id)
                 AND NOT EXISTS (SELECT 1 FROM match_roster MR WHERE MR.matchid = M.id AND MR.mom = 1)
             ORDER BY M.matchdate DESC`,
+        // Played matches with no video link that nobody has marked as "no video recorded"
+        MissingVideo: `
+            SELECT ${matchColumns}
+            FROM matches M ${matchJoins}
+            WHERE M.matchstatusid = 2 AND M.matchdate < NOW() AND NOT M.novideo
+                AND NOT EXISTS (SELECT 1 FROM match_videos MV WHERE MV.matchid = M.id)
+            ORDER BY M.matchdate DESC`,
         MissingPosition: `
             SELECT P.id PlayerId, P.name PlayerName,
                 COUNT(*) FILTER (WHERE COALESCE(M.track_starts, 0) = 0 OR MR.start = 1 OR MR.sub = 1)::int Apps,

@@ -4,7 +4,7 @@ import authenticate from '../middleware/auth.js';
 import { withClient, withTransaction } from '../../database/database.js';
 import { handle } from '../services/http.js';
 import { getGoalTypes, getMatchDetail, getMatches, getMatchEventTypes, getMatchStatuses, getMatchTypes } from './matches/reads.js';
-import { deleteMatch, deleteMatchEvent, deleteMatchVideo, insertEditMatch, insertEditMatchEvent, insertEditMatchRoster, insertEditMatchVideo } from './matches/writes.js';
+import { deleteMatch, deleteMatchEvent, deleteMatchVideo, insertEditMatch, insertEditMatchEvent, insertEditMatchRoster, insertEditMatchVideo, setMatchesNoVideo } from './matches/writes.js';
 
 export var matchesController = () => {
     let api = Router();
@@ -33,6 +33,8 @@ export var matchesController = () => {
     api.post('/matches', authenticate, handle(req => withClient(client => getMatches(client, req.body))));
 
     api.post('/matchstatuses', authenticate, handle(req => withClient(client => getMatchStatuses(client, req.body))));
+
+    api.post('/setNoVideo', authenticate, handle(req => withTransaction(client => setMatchesNoVideo(client, req.body))));
 
     api.post('/matchtypes', authenticate, handle(req => withClient(client => getMatchTypes(client, req.body))));
 
