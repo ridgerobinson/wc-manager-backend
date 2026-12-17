@@ -96,7 +96,10 @@ export async function getMatches(client, { CompetitionIds = '', DateRange = '', 
                 TeamScore, OpponentScore, CONCAT(M.teamscore, ' - ', M.opponentscore, CASE WHEN M.pk_teamscore IS NOT NULL THEN CONCAT(' (', M.pk_teamscore, '-', M.pk_opponentscore, ' pens)') ELSE '' END) Score, M.pk_teamscore PkTeamScore, M.pk_opponentscore PkOpponentScore, CASE WHEN M.pk_teamscore > M.pk_opponentscore THEN 'WIN' WHEN M.pk_teamscore < M.pk_opponentscore THEN 'LOSS' ELSE NULL END ShootoutResult, M.matchresult MatchResult,
                 COALESCE(M.gamenotes, '') GameNotes,
                 CASE WHEN M.matchstatusid = 4 THEN TRUE ELSE EXISTS (SELECT 1 FROM match_roster MR WHERE MR.matchid = M.id) END AS HasRoster,
-                CASE WHEN (COALESCE(M.matchresult, '') <> '') THEN CASE WHEN (M.teamscore <> 0 AND M.matchstatusid = 2) THEN EXISTS (SELECT 1 FROM match_events ME WHERE ME.matchid = M.id) ELSE TRUE END ELSE FALSE END HasStats
+                CASE WHEN (COALESCE(M.matchresult, '') <> '') THEN CASE WHEN (M.teamscore <> 0 AND M.matchstatusid = 2) THEN EXISTS (SELECT 1 FROM match_events ME WHERE ME.matchid = M.id) ELSE TRUE END ELSE FALSE END HasStats,
+                -- For the list's video icon: how many links, and the first one (opened directly when it's the only one)
+                (SELECT COUNT(*)::int FROM match_videos MV WHERE MV.matchid = M.id) VideoCount,
+                (SELECT MV.url FROM match_videos MV WHERE MV.matchid = M.id ORDER BY MV.id LIMIT 1) FirstVideoUrl
             FROM matches M
             JOIN events E ON E.id = M.eventid
             JOIN competitions C ON C.id = E.competitionid
