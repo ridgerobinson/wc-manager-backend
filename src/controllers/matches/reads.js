@@ -83,7 +83,20 @@ export async function getMatchDetail(client, { MatchId = 0 }) {
     return { MatchDetails, MatchRoster, MatchStats, MatchVideos };
 }
 
-export async function getMatches(client, { CompetitionIds = '', DateRange = '', EndDate = '', EventIds = '', GetAll = 0, OpponentIds = '', SeasonIds = '', StartDate = '', TeamIds = '', TeamLevel = '', PageNo = 1, PageSize = 10 }) {
+// Video filter on the matches list. Missing follows the list's hourglass icon and Data health: a played match
+// with no link that wasn't marked as not filmed.
+const VIDEO_STATUS_CLAUSES = {
+    HasVideo: ' AND EXISTS (SELECT 1 FROM match_videos MV WHERE MV.matchid = M.id)',
+    Missing: ' AND M.matchstatusid = 2 AND NOT M.novideo AND NOT EXISTS (SELECT 1 FROM match_videos MV WHERE MV.matchid = M.id)',
+    NotRecorded: ' AND M.novideo AND NOT EXISTS (SELECT 1 FROM match_videos MV WHERE MV.matchid = M.id)'
+};
+
+// Free-text search: every word has to appear in the competition, team, season or opponent name
+// (the event name is made of the first three). LIKE wildcards typed by the user are matched literally.
+const searchWords = Search => String(Search || '').trim().split(/\s+/).filter(Boolean).slice(0, 6)
+    .map(word => `%${word.replace(/[\\%_]/g, character => `\\${character}`)}%`);
+
+export async function getMatches(client, { CompetitionIds = '', DateRange = '', EndDate = '', EventIds = '', GetAll = 0, OpponentIds = '', Search = '', SeasonIds = '', StartDate = '', TeamIds = '', TeamLevel = '', VideoStatus = '', PageNo = 1, PageSize = 10 }) {
     let baseQuery = `
             SELECT
                 M.id MatchId, E.id EventId, CONCAT(C.name, ' - ', T.name, ' - ', S.name) EventName, E.color EventColor,
@@ -99,7 +112,9 @@ export async function getMatches(client, { CompetitionIds = '', DateRange = '', 
                 CASE WHEN (COALESCE(M.matchresult, '') <> '') THEN CASE WHEN (M.teamscore <> 0 AND M.matchstatusid = 2) THEN EXISTS (SELECT 1 FROM match_events ME WHERE ME.matchid = M.id) ELSE TRUE END ELSE FALSE END HasStats,
                 -- For the list's video icon: how many links, and the first one (opened directly when it's the only one)
                 (SELECT COUNT(*)::int FROM match_videos MV WHERE MV.matchid = M.id) VideoCount,
-                (SELECT MV.url FROM match_videos MV WHERE MV.matchid = M.id ORDER BY MV.id LIMIT 1) FirstVideoUrl
+                (SELECT MV.url FROM match_videos MV WHERE MV.matchid = M.id ORDER BY MV.id LIMIT 1) FirstVideoUrl,
+                -- Ticked "no video recorded", so the list shows the match isn't missing a link
+                M.novideo NoVideo
             FROM matches M
             JOIN events E ON E.id = M.eventid
             JOIN competitions C ON C.id = E.competitionid
@@ -113,7 +128,13 @@ export async function getMatches(client, { CompetitionIds = '', DateRange = '', 
             JOIN match_status MS ON MS.id = M.matchstatusid
             WHERE TRUE
         `;
-    let countQuery = 'SELECT COUNT(*) FROM matches M JOIN events E on E.id = M.eventid WHERE TRUE';
+    // Same name joins as the list, so the search can filter the count too
+    let countQuery = `SELECT COUNT(*) FROM matches M JOIN events E on E.id = M.eventid
+            JOIN competitions C ON C.id = E.competitionid
+            JOIN teams T ON T.id = E.teamid
+            JOIN seasons S ON S.id = E.seasonid
+            JOIN teams Opponents ON Opponents.id = M.opponentid
+            WHERE TRUE`;
     const values = [];
     const countValues = [];
 
@@ -163,9 +184,22 @@ export async function getMatches(client, { CompetitionIds = '', DateRange = '', 
     baseQuery += teamLevelClause(TeamLevel);
     countQuery += teamLevelClause(TeamLevel);
 
+    if (VIDEO_STATUS_CLAUSES[VideoStatus]) {
+        baseQuery += VIDEO_STATUS_CLAUSES[VideoStatus];
+        countQuery += VIDEO_STATUS_CLAUSES[VideoStatus];
+    }
+
+    searchWords(Search).forEach(word => {
+        const clause = n => ` AND (C.name ILIKE $${n} OR T.name ILIKE $${n} OR S.name ILIKE $${n} OR Opponents.name ILIKE $${n})`;
+        baseQuery += clause(values.length + 1);
+        countQuery += clause(countValues.length + 1);
+        values.push(word);
+        countValues.push(word);
+    });
+
     if (DateRange === 'Past') {
         baseQuery += ' AND (CAST(M.matchdate AS DATE) < CAST($' + (values.length + 1) + ' AS DATE) OR M.matchstatusid = 2) AND M.matchstatusid <> 5';
-        countQuery += ' AND (CAST(matchdate AS DATE) < CAST($' + (countValues.length + 1) + ' AS DATE) OR M.matchstatusid = 2) AND matchstatusid <> 5';
+        countQuery += ' AND (CAST(M.matchdate AS DATE) < CAST($' + (countValues.length + 1) + ' AS DATE) OR M.matchstatusid = 2) AND M.matchstatusid <> 5';
 
         values.push(new Date());
         countValues.push(new Date());
@@ -173,7 +207,7 @@ export async function getMatches(client, { CompetitionIds = '', DateRange = '', 
         baseQuery += ` ORDER BY M.matchdate DESC`;
     } else if (DateRange === 'Future') {
         baseQuery += ' AND CAST(M.matchdate AS DATE) >= CAST($' + (values.length + 1) + ' AS DATE) AND M.matchstatusid NOT IN (2, 5)';
-        countQuery += ' AND CAST(matchdate AS DATE) >= CAST($' + (countValues.length + 1) + ' AS DATE) AND matchstatusid NOT IN (2, 5)';
+        countQuery += ' AND CAST(M.matchdate AS DATE) >= CAST($' + (countValues.length + 1) + ' AS DATE) AND M.matchstatusid NOT IN (2, 5)';
 
         values.push(new Date());
         countValues.push(new Date());
@@ -181,7 +215,7 @@ export async function getMatches(client, { CompetitionIds = '', DateRange = '', 
         baseQuery += ` ORDER BY M.matchdate ASC`;
     } else if (DateRange === 'Postponed') {
         baseQuery += ' AND M.matchstatusid = 5';
-        countQuery += ' AND matchstatusid = 5';
+        countQuery += ' AND M.matchstatusid = 5';
 
         baseQuery += ` ORDER BY M.matchdate ASC`;
     }
