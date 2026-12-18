@@ -5,8 +5,14 @@ dotenv.config();
 import { StartPool } from '../../database/database.js';
 import { withRetry } from './retry.js';
 
+// Serverless hosts (Vercel) have no key file on disk, so the service-account JSON can come
+// from GOOGLE_SERVICE_ACCOUNT_JSON instead; GOOGLE_KEY_PATH still works locally.
+const keyOptions = process.env.GOOGLE_SERVICE_ACCOUNT_JSON
+    ? { credentials: JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON) }
+    : { keyFile: process.env.GOOGLE_KEY_PATH };
+
 const auth = new google.auth.GoogleAuth({
-    keyFile: process.env.GOOGLE_KEY_PATH, 
+    ...keyOptions,
     scopes: ['https://www.googleapis.com/auth/calendar.events'],
 });
 

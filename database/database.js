@@ -7,8 +7,16 @@ const poolConfig = new Pool({
     host: process.env.POSTGRES_HOST,
     database: process.env.POSTGRES_DATABASE,
     password: process.env.POSTGRES_PASSWORD,
-    port: process.env.POSTGRES_PORT
+    port: process.env.POSTGRES_PORT,
+    // On Vercel each function instance has its own pool, so keep it small and let idle
+    // connections close quickly; Supabase's transaction pooler (port 6543) does the real pooling.
+    max: process.env.VERCEL ? 3 : 10,
+    idleTimeoutMillis: process.env.VERCEL ? 5000 : 10000,
+    connectionTimeoutMillis: 10000
 });
+
+// An idle connection dropped by the server (e.g. the pooler closing it) must not crash the process
+poolConfig.on('error', error => console.error('Idle database connection error', error));
 
 // Plain pooled connection; the caller must release it. Prefer withClient / withTransaction.
 export async function StartPool() {
